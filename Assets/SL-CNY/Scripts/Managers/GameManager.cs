@@ -44,9 +44,6 @@ public class GameManager : MonoBehaviour
     internal bool isAutoPlaying;
     internal int autoPlayTotalRounds;
     internal int autoPlayRemainingRounds;
-    internal bool wasAutoPlayingBeforeFreeSpins;
-    internal int savedAutoPlayRemainingRounds;
-    internal int savedAutoPlayTotalRounds;
 
     internal bool isInFreeSpins;
     internal int freeSpinsRemaining;
@@ -60,6 +57,8 @@ public class GameManager : MonoBehaviour
     private bool stopRequested;
     private bool waitingForSpecialWin;
     internal bool IsWaitingForSpecialWin => waitingForSpecialWin; // FF: UIManager holds the bottom win count-up until the popup closes
+    // FF: BIG WIN on its way or showing - SPIN keeps its look but must not start anything under the popup
+    internal bool IsWinPopupBusy => waitingForSpecialWin || (uiManager != null && uiManager.IsSpecialWinActive);
 
     // FF: Nudge synchronization flags, references, and coroutines
     [SerializeField] private bool debugNudge = true; // FF: Task 3 - Debug nudge aid
@@ -306,6 +305,7 @@ public class GameManager : MonoBehaviour
     internal void RequestSpin()
     {
         if (waitingForFreeSpinStart) return;
+        if (IsWinPopupBusy) return; // FF: no spin under a win popup
 
         if (currentState != GameState.Idle) return;
         if (!socketManager.isConnected) return;
@@ -363,7 +363,8 @@ public class GameManager : MonoBehaviour
 
         // FF: Stop previous spin loops, play spin start SFX, and begin reel spin loop
         AudioManager.Instance?.StopAllLoops();
-        AudioManager.Instance?.PlayFFSpinStart();
+        // FF: Button click only when the player pressed SPIN - not for free spins / autospin rounds (START already clicked once)
+        if (!isInFreeSpins && !isAutoPlaying) AudioManager.Instance?.PlayFFSpinStart();
         AudioManager.Instance?.StartReelSpinLoop();
 
         uiManager.OnSpinStarted();
@@ -468,15 +469,21 @@ public class GameManager : MonoBehaviour
                     nudgeController.EnableNudgeMode(lastResult.above, lastResult.below, lastResult.nudgeOptions);
                 }
 
-                // FF: Task 3 - Autoplay auto-nudge after 0.7s delay
-                if (isAutoPlaying)
-                {
-                    if (autoNudgeCoroutine != null) StopCoroutine(autoNudgeCoroutine);
-                    autoNudgeCoroutine = StartCoroutine(AutoNudgeRoutine());
-                }
+                // FF: No auto-nudge - autospin pauses here until the player taps a nudge button (then autospin continues)
 
                 return; // Pause here! Do NOT go to Idle, do NOT enable Spin button
             }
+        }
+
+        // FF: Free games trigger - skip the line-win animation (its 3 symbol loops delayed the popup by several seconds).
+        // Bonus celebration starts right away and the FREE GAMES popup opens after scatterTriggerWait (2 s).
+        if (lastResult != null && lastResult.freeSpinData != null && lastResult.freeSpinData.isTriggered && !isInFreeSpins)
+        {
+            uiManager.OnSpinStopping(lastResult);
+            uiManager.UpdateBalanceDisplay();
+            currentState = GameState.Idle;
+            StartCoroutine(DelayScatterTriggerResult());
+            return;
         }
 
         if (lastResult != null && lastResult.winAmount > 0 && lastResult.winLines != null && lastResult.winLines.Count > 0)
@@ -486,7 +493,7 @@ public class GameManager : MonoBehaviour
 
             if (multiplier >= bigWinMultiplierThreshold)
             {
-                uiManager.DisableControlsDuringWinAnimation();
+                uiManager.KeepSpinButtonDuringBigWin(); // FF: BIG WIN does not change the bottom button
                 currentState = GameState.Idle;
                 slotView.ShowWinLineAnimation(lastResult.winLines, OnWinAnimationComplete);
                 StartCoroutine(TriggerWinPopupWithDelay(bigWinPopupDelay, lastResult));
@@ -634,7 +641,7 @@ public class GameManager : MonoBehaviour
 
         // Start scatter animations together AFTER all reels have stopped
         // Using 4 loops to match the 6-second delay (4 * 1.5s = 6s)
-        slotView.AnimateAllScatters(4);
+        slotView.ShowTriggerWin(lastResult != null ? lastResult.winLines : null); // FF: win frames on the BONUS cells until START
 
         // Wait for scatter hit animations to play
         yield return new WaitForSeconds(scatterTriggerWait);
@@ -1019,6 +1026,7 @@ public class GameManager : MonoBehaviour
     internal void StartAutoPlay(int rounds)
     {
         if (currentState != GameState.Idle) return;
+        if (IsWinPopupBusy) return; // FF: no autospin start under a win popup
 
         // Check balance BEFORE locking any UI — if insufficient, show popup and bail.
         double totalPay = GetTotalPay();
@@ -1031,7 +1039,6 @@ public class GameManager : MonoBehaviour
         isAutoPlaying = true;
         autoPlayTotalRounds = rounds;
         autoPlayRemainingRounds = rounds;
-        wasAutoPlayingBeforeFreeSpins = false;
 
         uiManager.ResetAutoPlayWinTotal(); // FF: new autospin session - start the total from 0
         uiManager.OnAutoPlayStarted();
@@ -1042,7 +1049,6 @@ public class GameManager : MonoBehaviour
     {
         isAutoPlaying = false;
         autoPlayRemainingRounds = 0;
-        wasAutoPlayingBeforeFreeSpins = false;
 
         // FF: Task 3 - Cancel pending auto-nudge timer so it leaves game waiting for manual tap
         if (autoNudgeCoroutine != null)
@@ -1060,36 +1066,6 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    internal bool ShouldResumeAutoPlay()
-    {
-        return wasAutoPlayingBeforeFreeSpins && (savedAutoPlayTotalRounds == -1 || savedAutoPlayRemainingRounds > 0);
-    }
-
-    internal void ResumeAutoPlay()
-    {
-        if (!ShouldResumeAutoPlay()) return;
-
-        int remaining = savedAutoPlayRemainingRounds;
-        int total = savedAutoPlayTotalRounds;
-        wasAutoPlayingBeforeFreeSpins = false;
-
-        if (currentState != GameState.Idle) return;
-
-        double totalPay = GetTotalPay();
-        if (playerData.balance < totalPay)
-        {
-            if (popupManager != null) popupManager.ShowInsufficientFundsError();
-            return;
-        }
-
-        isAutoPlaying = true;
-        autoPlayTotalRounds = total;
-        autoPlayRemainingRounds = remaining;
-
-        uiManager.OnAutoPlayStarted();
-        RequestSpin();
-    }
-
     #endregion
 
     #region Free Spins
@@ -1103,15 +1079,10 @@ public class GameManager : MonoBehaviour
         AudioManager.Instance?.PlayFreeSpinBg();
         // FF: Task 2 - Free spin music is managed in SetFreeGameMode when START is pressed
 
-        int prevTotal = autoPlayTotalRounds;
-        int prevRemaining = autoPlayRemainingRounds;
-
+        // FF: Autospin ends for good when free games trigger (as in the reference) - no resume after free games
         if (isAutoPlaying)
         {
             StopAutoPlay();
-            wasAutoPlayingBeforeFreeSpins = true;
-            savedAutoPlayTotalRounds = prevTotal;
-            savedAutoPlayRemainingRounds = (prevTotal != -1) ? (prevRemaining - 1) : -1;
         }
 
         uiManager.OnFreeSpinsStarted(spins);
@@ -1130,6 +1101,7 @@ public class GameManager : MonoBehaviour
     private IEnumerator DelayBeforeFirstFreeSpin()
     {
         yield return new WaitForSeconds(0.5f);
+        while (IsWinPopupBusy) yield return null; // FF: award popup still fading out
         RequestSpin();
     }
 
@@ -1164,8 +1136,10 @@ public class GameManager : MonoBehaviour
 
     internal void OnDisconnected()
     {
+        if (uiManager != null) uiManager.ClearFreeSpinStart(); // FF: a waiting START must not start free games after a disconnect
         // FF: Stop all active sound loops on disconnect
         AudioManager.Instance?.StopAllLoops();
+        AudioManager.Instance?.StopWinVoice();
 
         if (spinCoroutine != null)
         {
@@ -1201,7 +1175,6 @@ public class GameManager : MonoBehaviour
             }
         }
 
-        wasAutoPlayingBeforeFreeSpins = false;
         if (isAutoPlaying)
         {
             StopAutoPlay();

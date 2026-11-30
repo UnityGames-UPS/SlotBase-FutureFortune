@@ -59,6 +59,10 @@ public class UIManager : MonoBehaviour
     [SerializeField] private Button uwpTakeButton;
     [Header("Universal Win Popup - Portrait")]
     [SerializeField] private Button uwpTakeButtonPortrait;
+    [SerializeField] private Button freeSpinStartButton;          // FF: START button (begins free games, shown with the FREE GAMES popup) - landscape
+    [SerializeField] private Button freeSpinStartButtonPortrait;  // FF: START button - portrait
+    [SerializeField] private float freeSpinPopupAutoCloseDelay = 3f; // FF: FreeSpinPopup fades out by itself after this
+    private System.Action pendingFreeSpinStart; // FF: begins free games when START is pressed
 
     // FF: Dedicated popups per win type
     [Header("FF: Dedicated Win Popups")]
@@ -321,6 +325,7 @@ public class UIManager : MonoBehaviour
         if (bigWinPopup) bigWinPopup.SetActive(false);
         SetPopupDim(false, true);
         SetButtonActive(uwpTakeButton, uwpTakeButtonPortrait, false); // FF: TAKE only while a win popup is open; SPIN shows at start
+        SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, false); // FF: START only for free games
         currentPopupGO = null;
         currentPopupRect = null;
 
@@ -466,6 +471,8 @@ public class UIManager : MonoBehaviour
         // Take button for universal win popup
         if (uwpTakeButton) uwpTakeButton.onClick.AddListener(OnUniversalWinTakeButtonClicked);
         if (uwpTakeButtonPortrait) uwpTakeButtonPortrait.onClick.AddListener(OnUniversalWinTakeButtonClicked);
+        if (freeSpinStartButton) freeSpinStartButton.onClick.AddListener(OnFreeSpinStartButtonClicked);
+        if (freeSpinStartButtonPortrait) freeSpinStartButtonPortrait.onClick.AddListener(OnFreeSpinStartButtonClicked);
 
         // Speed buttons setup (Three-layer Toggle)
         if (normalSpeedButton) normalSpeedButton.onClick.AddListener(() => { AudioManager.Instance?.PlayButton(); SetSpeedMode(SpinSpeed.Turbo); });
@@ -582,7 +589,7 @@ public class UIManager : MonoBehaviour
 
         if (gameManager.isInFreeSpins)
         {
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false); // FF: dark (disabled) SPIN during free games
         }
         else
         {
@@ -605,7 +612,7 @@ public class UIManager : MonoBehaviour
         }
         else if (gameManager.isInFreeSpins)
         {
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false); // FF: dark (disabled) SPIN during free games
         }
         else
         {
@@ -651,7 +658,7 @@ public class UIManager : MonoBehaviour
         }
         else if (gameManager.isInFreeSpins)
         {
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false); // FF: dark (disabled) SPIN during free games
         }
         else
         {
@@ -666,6 +673,25 @@ public class UIManager : MonoBehaviour
     {
         double winAmount = (result != null) ? result.winAmount : 0;
         ShowUniversalWinPopup(WinPopupType.BigWin, winAmount, 0, onComplete);
+    }
+
+    // FF: BIG WIN keeps the bottom button as after any normal win (as in the reference):
+    // autospin -> STOP with count, free games -> dark SPIN, base game -> normal SPIN (presses are ignored while the popup is busy)
+    internal void KeepSpinButtonDuringBigWin()
+    {
+        if (gameManager.isAutoPlaying)
+        {
+            SetSpinStopButtonStates(isSpinningState: true, isInteractable: true);
+        }
+        else if (gameManager.isInFreeSpins)
+        {
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
+        }
+        else
+        {
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: true);
+            SetBetControlsEnabled(false);
+        }
     }
 
     internal void DisableControlsDuringWinAnimation()
@@ -713,7 +739,7 @@ public class UIManager : MonoBehaviour
         }
         else if (gameManager.isInFreeSpins)
         {
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false); // FF: dark (disabled) SPIN during free games
         }
         else
         {
@@ -913,9 +939,9 @@ public class UIManager : MonoBehaviour
         bool isRoundActive = gameManager.IsSpinning() || gameManager.lastResult != null;
 
         // FF: All autospin rounds done -> count up the session total.
-        // Paused for free games -> keep the total (autospin resumes after).
+        // Ended by free games -> count up the total now (autospin does not resume after free games).
         // Stopped mid-spin -> show it when that spin completes.
-        if (gameManager.isInFreeSpins) { }
+        if (gameManager.isInFreeSpins) ShowAutoPlayTotal(); // ended by free games
         else if (isRoundActive) autoPlayEndPending = true;
         else ShowAutoPlayTotal();
 
@@ -1185,10 +1211,16 @@ public class UIManager : MonoBehaviour
 
     internal void OnFreeSpinsTriggered(int spinsAwarded)
     {
-        ShowUniversalWinPopup(WinPopupType.FreeSpinTrigger, 0, spinsAwarded, () =>
+        if (freeSpinStartButton == null)
         {
-            StartFreeSpinsSequence(spinsAwarded);
-        });
+            // Fallback (no START button assigned): old behaviour - free games start when the popup closes
+            ShowUniversalWinPopup(WinPopupType.FreeSpinTrigger, 0, spinsAwarded, () => StartFreeSpinsSequence(spinsAwarded));
+            return;
+        }
+
+        // FF: Free games begin only when the player presses START (popup closes by itself after 3 s)
+        pendingFreeSpinStart = () => StartFreeSpinsSequence(spinsAwarded);
+        ShowUniversalWinPopup(WinPopupType.FreeSpinTrigger, 0, spinsAwarded, null);
     }
 
     private SlotView GetSlotView()
@@ -1249,6 +1281,10 @@ public class UIManager : MonoBehaviour
 
     private void StartFreeSpinsSequence(int spinsAwarded)
     {
+        // FF: START pressed - the bonus win frames turn off now
+        SlotView sv = GetSlotView();
+        if (sv != null) sv.StopAllWinAnimations();
+
         initialFreeSpins = spinsAwarded;
         totalFreeSpinsAwarded = spinsAwarded;
 
@@ -1375,7 +1411,6 @@ public class UIManager : MonoBehaviour
     {
         initialFreeSpins = 0;
         totalFreeSpinsAwarded = 0;
-        if (gameManager != null && gameManager.ShouldResumeAutoPlay()) autoPlayWinTotal += serverTotalRoundWin; // FF: free games won inside autospin count to its total
 
         ShowUniversalWinPopup(WinPopupType.FreeSpinComplete, serverTotalRoundWin, 0, () =>
         {
@@ -1411,12 +1446,6 @@ public class UIManager : MonoBehaviour
         SetBetControlsEnabled(true);
 
         yield return null;
-
-        // Resume autoplay if it was active before free spins and has leftover rounds
-        if (gameManager != null && gameManager.ShouldResumeAutoPlay())
-        {
-            gameManager.ResumeAutoPlay();
-        }
     }
 
     // FF: Free spins header - only the remaining number (sprite digits); "FREE" and "SPINS" are images
@@ -1950,19 +1979,29 @@ public class UIManager : MonoBehaviour
             }
         }
 
-        SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
+        // FF: BIG WIN leaves the bottom button as it is (SPIN / autospin STOP) - no TAKE; it closes by itself
+        bool isBigWin = type == WinPopupType.BigWin;
+        if (!isBigWin) SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
 
-        // FF: TAKE / START buttons & auto-close still work for all types (award panel reuses uwpTakeButton - it activates for all types)
-        SetButtonActive(uwpTakeButton, uwpTakeButtonPortrait, true);
-        SetButtonInteractable(uwpTakeButton, uwpTakeButtonPortrait, true);
+        // FF: Free games award popup uses START, YOU WIN uses TAKE, BIG WIN uses none
+        bool useStart = freeSpinStartButton != null && type == WinPopupType.FreeSpinTrigger;
+        bool useTake = !useStart && !isBigWin;
+        // FF: TAKE stays locked (dark) while the amount counts up, active when the count finishes (as in the reference)
+        bool willCountUp = targetAmountText != null && targetAmountText.gameObject.activeSelf && winAmount > 0;
+        SetButtonActive(uwpTakeButton, uwpTakeButtonPortrait, useTake);
+        SetButtonInteractable(uwpTakeButton, uwpTakeButtonPortrait, useTake && !willCountUp);
+        SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, useStart);
+        SetButtonInteractable(freeSpinStartButton, freeSpinStartButtonPortrait, useStart);
 
         currentPopupGO.SetActive(true);
         RectTransform animRect = currentPopupRect != null ? currentPopupRect : currentPopupGO.GetComponent<RectTransform>();
         if (animRect != null)
         {
-            // FF: Fade in (0 -> 1) at full size, no scale
+            // FF: Fade in (0 -> 1). BIG WIN / YOU WIN also bounce in and keep breathing (measured from the reference)
             animRect.DOKill();
-            animRect.localScale = Vector3.one;
+            bool youWin = type == WinPopupType.RegularWin || type == WinPopupType.FreeSpinComplete;
+            if (youWin || type == WinPopupType.BigWin) PlayPanelOpenAndBreathe(animRect, youWin);
+            else { ResetPanelPos(animRect); animRect.localScale = Vector3.one; }
             CanvasGroup openCg = GetPopupCanvasGroup(currentPopupGO);
             openCg.DOKill();
             openCg.alpha = 0f;
@@ -1996,14 +2035,17 @@ public class UIManager : MonoBehaviour
                 AudioManager.Instance?.StopCountUpLoop();
                 AudioManager.Instance?.PlayCountUpEnd();
                 uwpWinTween = null;
+                SetButtonInteractable(uwpTakeButton, uwpTakeButtonPortrait, true); // FF: count finished - TAKE active
             }).OnKill(() =>
             {
                 AudioManager.Instance?.StopCountUpLoop();
             });
         }
 
-        if (uwpAutoCloseCoroutine != null) StopCoroutine(uwpAutoCloseCoroutine);
-        uwpAutoCloseCoroutine = StartCoroutine(AutoCloseUniversalWinPopup());
+        if (uwpAutoCloseCoroutine != null) { StopCoroutine(uwpAutoCloseCoroutine); uwpAutoCloseCoroutine = null; }
+        // FF: YOU WIN stays until TAKE is pressed; BIG WIN (5 s) and the FREE GAMES popup (3 s) still close by themselves
+        bool waitForTake = type == WinPopupType.RegularWin || type == WinPopupType.FreeSpinComplete;
+        if (!waitForTake) uwpAutoCloseCoroutine = StartCoroutine(AutoCloseUniversalWinPopup());
     }
 
     private int GetDecimalPlaces(double amount)
@@ -2041,8 +2083,93 @@ public class UIManager : MonoBehaviour
                 .OnComplete(() => { if (popupDim != null) popupDim.gameObject.SetActive(false); });
         }
     }
-    [SerializeField] private float countUpDurationNormal = 0.8f; // win amount count-up in YOU WIN
-    [SerializeField] private float countUpDurationBigWin = 1.2f; // win amount count-up in BIG WIN
+    [SerializeField] private float countUpDurationNormal = 2.0f; // win amount count-up in YOU WIN
+    [SerializeField] private float countUpDurationBigWin = 2.5f; // win amount count-up in BIG WIN
+    [Header("FF: Win panel animation (measured from the reference video)")]
+    [SerializeField] private float bigWinStartScale = 1.03f;     // BIG WIN opens slightly big...
+    [SerializeField] private float bigWinDipScale = 0.955f;      // ...dips below normal...
+    [SerializeField] private float bigWinOvershootScale = 1.01f; // ...small bump above normal...
+    [SerializeField] private float bigWinOpenTime = 0.6f;        // ...and settles at 1 in this time
+    [SerializeField] private float bigWinBreatheCycle = 2f;      // BIG WIN breathing: one full up+down cycle (s)
+    [SerializeField] private float youWinStartScale = 1.16f;     // YOU WIN opens at this scale...
+    [SerializeField] private float youWinDipScale = 0.94f;       // ...dips below normal...
+    [SerializeField] private float youWinOvershootScale = 1.016f;// ...small bump above normal...
+    [SerializeField] private float youWinOpenTime = 0.7f;        // ...and settles at 1 in this time
+    [SerializeField] private float youWinBreatheCycle = 1.35f;   // YOU WIN breathing + float: one full cycle (s)
+    [SerializeField] private float youWinFloatAmount = 25f;      // YOU WIN float: moves this far up and down (panel units)
+    [SerializeField] private float panelBreatheScale = 1.04f;    // breathing top scale (1 -> this -> 1)
+    [SerializeField] private float panelClosePopScale = 1.07f;   // close: small grow...
+    [SerializeField] private float panelClosePopTime = 0.2f;
+    [SerializeField] private float panelCloseShrinkTime = 0.35f; // ...then shrink to nothing
+    [SerializeField] private RectTransform youWinTitle;            // FF: WinPopup/BGImage/YouWinImage
+    [SerializeField] private RectTransform youWinCongrats;         // FF: WinPopup/BGImage/Congra tulationImage
+    [SerializeField] private float youWinTitlePulseScale = 1.055f; // YOU WIN text pulses to this (on top of the panel breathing)
+    [SerializeField] private float youWinTitleLift = 28f;          // YOU WIN text lifts this far (panel units) at the top of each breath
+    [SerializeField] private float youWinCongratsPulseScale = 1.03f; // CONGRATULATIONS small pulse, a quarter cycle behind
+    private readonly Dictionary<RectTransform, Vector2> panelBasePos = new Dictionary<RectTransform, Vector2>();
+
+    // FF: Bounce in (start -> dip -> 1), then breathe 1 <-> panelBreatheScale until closed (YOU WIN also floats up/down)
+    private void PlayPanelOpenAndBreathe(RectTransform rt, bool youWin)
+    {
+        ResetPanelPos(rt);
+        if (youWin) ResetYouWinTitles();
+        Vector2 basePos = rt.anchoredPosition;
+        float openTime = youWin ? youWinOpenTime : bigWinOpenTime;
+        float cycle = youWin ? youWinBreatheCycle : bigWinBreatheCycle;
+        rt.localScale = Vector3.one * (youWin ? youWinStartScale : bigWinStartScale);
+
+        // start -> dip -> small bump -> 1 (YOU WIN holds big for a moment, then drops: InCubic)
+        DOTween.Sequence().SetTarget(rt)
+            .Append(rt.DOScale(youWin ? youWinDipScale : bigWinDipScale, openTime * 0.3f).SetEase(youWin ? Ease.InCubic : Ease.OutQuad))
+            .Append(rt.DOScale(youWin ? youWinOvershootScale : bigWinOvershootScale, openTime * 0.4f).SetEase(Ease.OutSine))
+            .Append(rt.DOScale(1f, openTime * 0.3f).SetEase(Ease.InOutSine))
+            .OnComplete(() =>
+            {
+                rt.DOScale(panelBreatheScale, cycle * 0.5f).SetEase(Ease.InOutSine).SetLoops(-1, LoopType.Yoyo).SetTarget(rt);
+                if (youWin)
+                {
+                    StartYouWinTitleAnim(cycle);
+                    // Float runs a quarter cycle ahead of the scale (as in the reference): up first, then down to -amount, looping
+                    rt.DOAnchorPosY(basePos.y + youWinFloatAmount, cycle * 0.25f).SetEase(Ease.OutSine).SetTarget(rt)
+                        .OnComplete(() => rt.DOAnchorPosY(basePos.y - youWinFloatAmount, cycle * 0.5f).SetEase(Ease.InOutSine).SetLoops(-1, LoopType.Yoyo).SetTarget(rt));
+                }
+            });
+    }
+
+    // FF: YOU WIN text pulses and lifts with the breathing; CONGRATULATIONS pulses a quarter cycle later (measured from the reference)
+    private void StartYouWinTitleAnim(float cycle)
+    {
+        float half = cycle * 0.5f;
+        if (youWinTitle != null)
+        {
+            float baseY = youWinTitle.anchoredPosition.y;
+            youWinTitle.DOAnchorPosY(baseY + youWinTitleLift, half).SetEase(Ease.InOutSine).SetLoops(-1, LoopType.Yoyo);
+            youWinTitle.DOScale(youWinTitlePulseScale, half).SetEase(Ease.InOutSine).SetLoops(-1, LoopType.Yoyo).SetDelay(0.1f);
+        }
+        if (youWinCongrats != null)
+            youWinCongrats.DOScale(youWinCongratsPulseScale, half).SetEase(Ease.InOutSine).SetLoops(-1, LoopType.Yoyo).SetDelay(cycle * 0.25f);
+    }
+
+    // FF: Stop the YOU WIN text animations and put both texts back to their scene position and size
+    private void ResetYouWinTitles()
+    {
+        RectTransform[] titles = { youWinTitle, youWinCongrats };
+        foreach (var t in titles)
+        {
+            if (t == null) continue;
+            t.DOKill();
+            ResetPanelPos(t);
+            t.localScale = Vector3.one;
+        }
+    }
+
+    // FF: Panel back to its scene position (the YOU WIN float moves it)
+    private void ResetPanelPos(RectTransform rt)
+    {
+        if (rt == null) return;
+        if (panelBasePos.TryGetValue(rt, out Vector2 p)) rt.anchoredPosition = p;
+        else panelBasePos[rt] = rt.anchoredPosition;
+    }
 
     private CanvasGroup GetPopupCanvasGroup(GameObject popup)
     {
@@ -2064,7 +2191,7 @@ public class UIManager : MonoBehaviour
 
     private IEnumerator AutoCloseUniversalWinPopup()
     {
-        yield return new WaitForSeconds(uwpAutoCloseDelay);
+        yield return new WaitForSeconds(currentUniversalWinPopupType == WinPopupType.FreeSpinTrigger ? freeSpinPopupAutoCloseDelay : uwpAutoCloseDelay);
         uwpAutoCloseCoroutine = null;
         CloseUniversalWinPopup();
     }
@@ -2085,6 +2212,33 @@ public class UIManager : MonoBehaviour
         }
 
         CloseUniversalWinPopup();
+    }
+
+    // FF: Drop a waiting START (used on disconnect; a resume from the server shows the award popup again)
+    internal void ClearFreeSpinStart()
+    {
+        pendingFreeSpinStart = null;
+        SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, false);
+    }
+
+    // FF: START button - closes the FREE GAMES popup (if still open) and begins free games
+    private void OnFreeSpinStartButtonClicked()
+    {
+        AudioManager.Instance?.StopWinObjectBg();
+        AudioManager.Instance?.StopCountUpLoop();
+        AudioManager.Instance?.PlayStartButton();
+
+        System.Action start = pendingFreeSpinStart;
+        pendingFreeSpinStart = null;
+        SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, false);
+
+        CloseUniversalWinPopup(); // no-op if the award popup already faded out
+
+        if (start != null)
+        {
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false); // SPIN look, interaction off during free games
+            start();
+        }
     }
 
     private void CloseUniversalWinPopup()
@@ -2116,14 +2270,30 @@ public class UIManager : MonoBehaviour
         RectTransform animRect = currentPopupRect != null ? currentPopupRect : (closingGO != null ? closingGO.GetComponent<RectTransform>() : universalWinPopupRect);
         if (animRect != null)
         {
-            // FF: Fade out (1 -> 0), then hide
+            // FF: Fade out (1 -> 0), then hide. BIG WIN / YOU WIN pop out (small grow, then shrink to nothing) as in the reference
             animRect.DOKill();
-            animRect.localScale = Vector3.one;
+            bool popOut = currentUniversalWinPopupType == WinPopupType.BigWin || currentUniversalWinPopupType == WinPopupType.RegularWin || currentUniversalWinPopupType == WinPopupType.FreeSpinComplete;
+            float fadeDelay = 0f, fadeTime = popupFadeDuration;
+            if (popOut)
+            {
+                DOTween.Sequence().SetTarget(animRect)
+                    .Append(animRect.DOScale(panelClosePopScale, panelClosePopTime).SetEase(Ease.OutQuad))
+                    .Append(animRect.DOScale(0f, panelCloseShrinkTime).SetEase(Ease.InQuad));
+                fadeDelay = panelClosePopTime;
+                fadeTime = panelCloseShrinkTime;
+            }
+            else animRect.localScale = Vector3.one;
+            if (youWinTitle != null) youWinTitle.DOKill();
+            if (youWinCongrats != null) youWinCongrats.DOKill();
             CanvasGroup closeCg = GetPopupCanvasGroup(closingGO);
             closeCg.DOKill();
             SetPopupDim(false, false); // FF: fade the dim out together with the panel
-            closeCg.DOFade(0f, popupFadeDuration).SetEase(Ease.InQuad).OnComplete(() =>
+            closeCg.DOFade(0f, fadeTime).SetDelay(fadeDelay).SetEase(Ease.InQuad).OnComplete(() =>
             {
+                animRect.DOKill();
+                animRect.localScale = Vector3.one;
+                ResetPanelPos(animRect);
+                ResetYouWinTitles();
                 if (universalWinPopup) universalWinPopup.SetActive(false);
                 if (freeGamesAwardPopup) freeGamesAwardPopup.SetActive(false);
                 if (bigWinPopup) bigWinPopup.SetActive(false);
@@ -2132,6 +2302,7 @@ public class UIManager : MonoBehaviour
                 currentPopupRect = null;
 
                 SetButtonActive(uwpTakeButton, uwpTakeButtonPortrait, false);
+                if (pendingFreeSpinStart == null) SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, false); // FF: START stays while free games wait for it
                 isSpecialWinActive = false;
                 EnableControlsAfterWinAnimation();
                 FlushPendingBottomWin(); // FF: bottom win counts up after the popup closes
@@ -2149,6 +2320,7 @@ public class UIManager : MonoBehaviour
             currentPopupRect = null;
 
             SetButtonActive(uwpTakeButton, uwpTakeButtonPortrait, false);
+            if (pendingFreeSpinStart == null) SetButtonActive(freeSpinStartButton, freeSpinStartButtonPortrait, false); // FF: START stays while free games wait for it
             isSpecialWinActive = false;
             EnableControlsAfterWinAnimation();
             FlushPendingBottomWin(); // FF: bottom win counts up after the popup closes

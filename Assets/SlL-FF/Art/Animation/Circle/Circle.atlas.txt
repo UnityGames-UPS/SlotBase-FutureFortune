@@ -1,0 +1,22 @@
+Circle.png
+size:833,996
+filter:Linear,Linear
+pma:true
+Blue
+bounds:465,159,302,302
+offsets:1,1,304,304
+Shape 4
+bounds:531,548,20,44
+offsets:1,1,22,46
+rotate:90
+outer circle
+bounds:2,463,531,527
+offsets:2,2,534,531
+rotate:90
+red glow
+bounds:531,570,424,300
+offsets:2,1,428,303
+rotate:90
+white circle
+bounds:2,2,461,459
+offsets:1,1,463,461

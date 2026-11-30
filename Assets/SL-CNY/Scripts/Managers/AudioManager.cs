@@ -140,6 +140,7 @@ public class AudioManager : MonoBehaviour
         if (wheelSegmentSource != null) wheelSegmentSource.volume = v;
         if (reserveSource      != null) reserveSource.volume      = v;
         if (loopSfxSource      != null) loopSfxSource.volume      = v; // FF
+        if (_winVoiceSource    != null) _winVoiceSource.volume    = v; // FF: congratulation voice
     }
 
     /// <summary>
@@ -229,10 +230,36 @@ public class AudioManager : MonoBehaviour
     }
 
     // 5. Win Object BG (Play at Open)
+    // FF: "Congratulation" voice plays ONCE and fully on its own AudioSource. It is not stopped when the popup closes,
+    // on TAKE / START or at the next spin - only when the next congratulation starts, or on mute / pause / disconnect.
+    private AudioSource _winVoiceSource;
+
+    private AudioSource GetWinVoiceSource()
+    {
+        if (_winVoiceSource == null)
+        {
+            _winVoiceSource = gameObject.AddComponent<AudioSource>();
+            _winVoiceSource.playOnAwake = false;
+            _winVoiceSource.loop = false;
+        }
+        return _winVoiceSource;
+    }
+
     internal void PlayWinObjectBg()
     {
         if (!_sfxEnabled || clipWinObjectBg == null) return;
-        PlayLoop(uiSource, clipWinObjectBg);
+        AudioSource src = GetWinVoiceSource();
+        src.Stop();
+        src.clip = clipWinObjectBg;
+        src.loop = false;
+        src.pitch = 1f;
+        src.volume = _sfxVolume;
+        src.Play();
+    }
+
+    internal void StopWinVoice()
+    {
+        if (_winVoiceSource != null) _winVoiceSource.Stop();
     }
 
     internal void StopWinObjectBg()
@@ -302,6 +329,8 @@ public class AudioManager : MonoBehaviour
     internal void PlayFreeSpinBg()
     {
         if (clipFreeSpinBg == null) return;
+        // FF: Free spin BG uses the same clip as the main BG - do not restart it from 0 (that was the cut at the FREE GAMES popup / START)
+        if (bgMusicSource != null && bgMusicSource.isPlaying && bgMusicSource.clip == clipFreeSpinBg) return;
         PlayLoop(bgMusicSource, clipFreeSpinBg);
     }
 
@@ -474,7 +503,11 @@ public class AudioManager : MonoBehaviour
     internal void PlayGridClose()         => PlayOneShot(clipGridClose, null);
     internal void PlayFreeSpinTick()      => PlayOneShot(clipFreeSpinTick, null);
     internal void PlayRetrigger()         => PlayOneShot(clipRetrigger, clipWinObjectBg);
-    internal void PlayOutcomeOpen()       => PlayOneShot(clipOutcomeOpen, clipWinObjectBg);
+    internal void PlayOutcomeOpen()
+    {
+        if (clipOutcomeOpen != null) PlayOneShot(clipOutcomeOpen, null);
+        else PlayWinObjectBg(); // FF: same congratulation voice, played fully
+    }
     internal void PlayFFTake()            => PlayOneShot(clipTake, clipPrimaryActionButton);
 
     // ── JACKPOT ────────────────────────────────────────────────────────
@@ -502,6 +535,7 @@ public class AudioManager : MonoBehaviour
         if (forceMute)
         {
             StopAllLoops(); // FF: Stop all active loops on mute
+            StopWinVoice();
         }
 
         AudioListener.volume = forceMute ? 0f : 1f;

@@ -809,6 +809,8 @@ public class SlotView : MonoBehaviour
 
         // FF: Play reel-stop sound with per-clip cooldown (handles turbo 5 reels stopping together)
         AudioManager.Instance?.PlayFFReelStop();
+        // FF: Last reel landed - the reel-spin sound stops now (it used to run on through the bounce/settle, ~0.4 s after the reels stopped)
+        if (columnIndex == 4) AudioManager.Instance?.StopReelSpinLoop();
 
         // FF: Detect Bonus landing (Symbol ID 4)
         // Base game = center row only (targetSymbols[1]); Free games = any visible cell (targetSymbols 0, 1, 2)
@@ -1006,6 +1008,24 @@ public class SlotView : MonoBehaviour
                 AnimateSymbolSingleLoop(col, row, 1);
             }
         }
+    }
+
+    // FF: Free games trigger - win frames on the winning BONUS cells + their symbol animation.
+    // The frames stay on (through the FREE GAMES popup) until StopAllWinAnimations() - called when START is pressed.
+    internal void ShowTriggerWin(List<WinLine> winLines)
+    {
+        KillWinTweens(true);
+        HashSet<int> positions = new HashSet<int>();
+        if (winLines != null)
+        {
+            foreach (var wl in winLines)
+            {
+                if (wl?.positions == null) continue;
+                foreach (int p in wl.positions) positions.Add(p);
+            }
+        }
+        if (positions.Count == 0) { AnimateAllScatters(4); return; } // no line data - old celebration
+        winAnimationCoroutine = StartCoroutine(AnimateWinPositions(positions));
     }
 
     internal void AnimateAllScatters(int loopCount)

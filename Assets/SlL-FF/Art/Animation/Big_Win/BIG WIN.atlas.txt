@@ -1,0 +1,20 @@
+BIG WIN.png
+size:160,231
+filter:Linear,Linear
+pma:true
+Fx/1
+bounds:47,9,220,41
+offsets:1,1,222,43
+rotate:90
+Fx/2
+bounds:118,49,180,40
+offsets:1,1,182,42
+rotate:90
+Fx/3
+bounds:90,2,227,26
+offsets:1,1,229,28
+rotate:90
+Layer 1
+bounds:2,7,222,43
+offsets:1,1,224,45
+rotate:90
