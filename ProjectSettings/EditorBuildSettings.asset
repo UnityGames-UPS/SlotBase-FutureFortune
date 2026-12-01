@@ -6,10 +6,10 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/SlL-FF/Scene/Future Fortune.unity
+    path: Assets/SL-FF/Scenes/Future Fortune.unity
     guid: c9c349f55aeaa274fbf2c62cdee87f00
   - enabled: 0
-    path: Assets/SL-CNY/Scenes/GameScene.unity
+    path: Assets/_Unused/SL-CNY/Scenes/GameScene.unity
     guid: 8c9cfa26abfee488c85f1582747f6a02
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 2bcd2660ca9b64942af0de543d8d7100, type: 3}
