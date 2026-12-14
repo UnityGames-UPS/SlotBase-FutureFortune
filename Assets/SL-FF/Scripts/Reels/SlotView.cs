@@ -159,6 +159,7 @@ public class SlotView : MonoBehaviour
     private List<Tween> spinTweens = new List<Tween>();
     private List<Tween> winTweens = new List<Tween>();
     private List<int> reelCycleCount = new List<int>();
+    private readonly int[] reelStopState = new int[5]; // 0 spinning, 1 dropped in, 2 settled
     private Coroutine winAnimationCoroutine;
 
 
@@ -579,6 +580,7 @@ public class SlotView : MonoBehaviour
             reelCycleCount[i] = 0;
         }
 
+        for (int i = 0; i < reelStopState.Length; i++) reelStopState[i] = 0;
         spinStartTime = Time.time;   // FF: debug timing
         if (debugSpinTiming) Debug.Log("[FF SpinTiming] spin start");
         for (int col = 0; col < 5; col++)
@@ -643,60 +645,38 @@ public class SlotView : MonoBehaviour
 
         Transform slotTransform = reelTransforms[columnIndex];
 
-        slotTransform.localPosition = new Vector3(slotTransform.localPosition.x, middlePosition, 0);
+        // Looping reel strip: the strip only moves, no sprite is changed while spinning.
+        // First pass runs from the current rows down to the bottom, then the strip loops top -> bottom.
+        int hiddenCount = reelImagesList[columnIndex].images.Count - 3;
+        float topY = middlePosition + hiddenCount * 0.5f * symbolHeight;
+        float bottomY = middlePosition - hiddenCount * 0.5f * symbolHeight;
+        float firstPass = Mathf.Max(0.02f, (slotTransform.localPosition.y - bottomY) / spinSpeed);
 
-        float currentSpeed = spinSpeed;
-
-        float cycleDuration = symbolHeight / currentSpeed;
-
-        Sequence cycleSequence = DOTween.Sequence();
-
-        cycleSequence.Append(
-            slotTransform.DOLocalMoveY(middlePosition - symbolHeight, cycleDuration)
-                .SetEase(Ease.Linear)
-        );
-
-        cycleSequence.OnComplete(() => {
-            if (isSpinning)
+        Tween firstTween = slotTransform.DOLocalMoveY(bottomY, firstPass)
+            .SetEase(Ease.Linear)
+            .OnComplete(() =>
             {
-                CycleReelSymbols(columnIndex);
+                if (!isSpinning) return;
+                slotTransform.localPosition = new Vector3(slotTransform.localPosition.x, topY, 0);
+                ReelWrapped(columnIndex, hiddenCount);
 
-                if (columnIndex < reelCycleCount.Count)
-                {
-                    reelCycleCount[columnIndex]++;
-                }
-
-                StartReelCycle(columnIndex);
-            }
-        });
-
-        cycleSequence.Play();
+                Tween loopTween = slotTransform.DOLocalMoveY(bottomY, (topY - bottomY) / spinSpeed)
+                    .SetEase(Ease.Linear)
+                    .SetLoops(-1, LoopType.Restart)
+                    .OnStepComplete(() => ReelWrapped(columnIndex, hiddenCount));
+                spinTweens[columnIndex] = loopTween;
+            });
 
         if (spinTweens.Count <= columnIndex)
-            spinTweens.Add(cycleSequence);
+            spinTweens.Add(firstTween);
         else
-            spinTweens[columnIndex] = cycleSequence;
+            spinTweens[columnIndex] = firstTween;
     }
 
-    private void CycleReelSymbols(int columnIndex)
+    // Called each time the strip jumps back to the top; counts the symbols that passed.
+    private void ReelWrapped(int columnIndex, int symbolsPassed)
     {
-        var reel = reelImagesList[columnIndex];
-        // FF: Dynamic cycle loop supporting any image count >= 5
-        if (reel.images == null || reel.images.Count < 5) return;
-
-        for (int i = reel.images.Count - 1; i > 0; i--)
-        {
-            if (reel.images[i] != null && reel.images[i - 1] != null)
-                reel.images[i].sprite = reel.images[i - 1].sprite;
-        }
-
-        if (reel.images.Count > 0 && reel.images[0] != null)
-        {
-            int fillerId = RandomFillerSymbolId();
-            // FF: blurred filler while this reel is still spinning
-            bool blurring = columnIndex < reelBlurring.Length && reelBlurring[columnIndex];
-            reel.images[0].sprite = blurring ? GetBlurSprite(fillerId) : GetSymbolSprite(fillerId);
-        }
+        if (columnIndex < reelCycleCount.Count) reelCycleCount[columnIndex] += symbolsPassed;
     }
 
     #endregion
@@ -754,17 +734,16 @@ public class SlotView : MonoBehaviour
             StartCoroutine(StopSingleReel(col, resultMatrix[col], delay, useQuickBounce));
         }
 
-        float longestStopTime;
-        if (useQuickBounce)
+        // Wait until every reel has dropped in and settled (safety timeout).
+        float waited = 0f;
+        while (waited < 3f)
         {
-            longestStopTime = (4 * stagger) + quickStopDuration;
+            bool allSettled = true;
+            for (int c = 0; c < reelStopState.Length; c++) if (reelStopState[c] < 2) allSettled = false;
+            if (allSettled) break;
+            waited += Time.deltaTime;
+            yield return null;
         }
-        else
-        {
-            longestStopTime = (4 * stagger) + stopOvershootDuration + stopSettleDuration;
-        }
-
-        yield return new WaitForSeconds(longestStopTime);
 
         isSpinning = false;
         // FF: Stop reel spin loop once all reels have stopped
@@ -783,30 +762,47 @@ public class SlotView : MonoBehaviour
             yield return new WaitForSeconds(delay);
         }
 
+        if (reelStopState[columnIndex] > 0) yield break; // already landed (quick stop pressed after it stopped)
+
         if (columnIndex < spinTweens.Count && spinTweens[columnIndex] != null)
         {
             spinTweens[columnIndex].Kill();
         }
 
         Transform slotTransform = reelTransforms[columnIndex];
+        slotTransform.DOKill();
 
         int? aboveSym = (currentAbove != null && columnIndex < currentAbove.Count) ? (int?)currentAbove[columnIndex] : null;
         int? belowSym = (currentBelow != null && columnIndex < currentBelow.Count) ? (int?)currentBelow[columnIndex] : null;
-        SetReelSymbols(columnIndex, targetSymbols, false, aboveSym, belowSym);   // FF: sharp sprites from here on
-        if (columnIndex < reelBlurring.Length) reelBlurring[columnIndex] = false;
+
+        // Looping strip stop: finish the pass to the bottom, wrap to the top, write the result sprites
+        // (the only sprite writes of the spin) and drop in from above.
+        int hiddenCount = reelImagesList[columnIndex].images.Count - 3;
+        float topY = middlePosition + hiddenCount * 0.5f * symbolHeight;
+        float bottomY = middlePosition - hiddenCount * 0.5f * symbolHeight;
+        float overshoot = isQuickStop ? quickStopOvershoot : stopOvershootDistance;
+
+        Sequence dropSequence = DOTween.Sequence();
+        if (!isQuickStop)
+        {
+            float travel = Mathf.Max(0f, slotTransform.localPosition.y - bottomY);
+            dropSequence.Append(slotTransform.DOLocalMoveY(bottomY, Mathf.Max(0.02f, travel / spinSpeed)).SetEase(Ease.Linear));
+        }
+        dropSequence.AppendCallback(() =>
+        {
+            slotTransform.localPosition = new Vector3(slotTransform.localPosition.x, topY, 0f);
+            SetReelSymbols(columnIndex, targetSymbols, false, aboveSym, belowSym);   // FF: sharp sprites from here on
+            if (columnIndex < reelBlurring.Length) reelBlurring[columnIndex] = false;
+        });
+        float dropDistance = topY - (middlePosition - overshoot);
+        float dropTime = isQuickStop ? quickStopDuration * 0.6f : Mathf.Clamp(dropDistance / spinSpeed, 0.1f, Mathf.Max(0.1f, stopOvershootDuration));
+        dropSequence.Append(slotTransform.DOLocalMoveY(middlePosition - overshoot, dropTime).SetEase(Ease.OutQuad));
+        spinTweens[columnIndex] = dropSequence;
+
+        yield return dropSequence.WaitForCompletion();
+        if (spinTweens[columnIndex] != dropSequence) yield break; // replaced by a quick stop
+        reelStopState[columnIndex] = 1;
         if (debugSpinTiming) Debug.Log($"[FF SpinTiming] reel {columnIndex} stop at {Time.time - spinStartTime:0.00}s");
-
-        float currentY = slotTransform.localPosition.y;
-        float targetY = middlePosition;
-        float offset = (currentY - targetY) % cycleDistance;
-        if (offset < 0) offset += cycleDistance;
-
-        slotTransform.localPosition = new Vector3(
-            slotTransform.localPosition.x,
-            targetY + offset,
-            0
-        );
-
         // FF: Play reel-stop sound with per-clip cooldown (handles turbo 5 reels stopping together)
         AudioManager.Instance?.PlayFFReelStop();
         // FF: Last reel landed - the reel-spin sound stops now (it used to run on through the bounce/settle, ~0.4 s after the reels stopped)
@@ -841,46 +837,18 @@ public class SlotView : MonoBehaviour
             AudioManager.Instance?.PlayBonusLand(bonusLandCount);
         }
 
-        if (isQuickStop)
-        {
-            Sequence quickStopSequence = DOTween.Sequence();
-
-            quickStopSequence.Append(
-                slotTransform.DOLocalMoveY(middlePosition - quickStopOvershoot, quickStopDuration * 0.3f)
-                    .SetEase(Ease.OutQuad)
-            );
-
-            quickStopSequence.Append(
-                slotTransform.DOLocalMoveY(middlePosition, quickStopDuration * 0.7f)
-                    .SetEase(Ease.InOutQuad)
-            );
-
-            quickStopSequence.OnComplete(() => PlayStopAnimationsForColumn(columnIndex));
-
-            spinTweens[columnIndex] = quickStopSequence;
-        }
-        else
-        {
-            Sequence stopSequence = DOTween.Sequence();
-
-            stopSequence.Append(
-                slotTransform.DOLocalMoveY(middlePosition - stopOvershootDistance, stopOvershootDuration)
-                    .SetEase(Ease.OutQuad)
-            );
-
-            stopSequence.Append(
-                slotTransform.DOLocalMoveY(middlePosition, stopSettleDuration)
-                    .SetEase(Ease.OutBack) // FF: small spring-back rebound after the overshoot
-            );
-
-            stopSequence.OnComplete(() => PlayStopAnimationsForColumn(columnIndex));
-
-            spinTweens[columnIndex] = stopSequence;
-        }
+        // Settle back up from the overshoot onto the rows.
+        Tween settleTween = slotTransform.DOLocalMoveY(middlePosition, isQuickStop ? quickStopDuration * 0.4f : stopSettleDuration)
+            .SetEase(isQuickStop ? Ease.InOutQuad : Ease.OutBack) // FF: small spring-back rebound after the overshoot
+            .OnComplete(() =>
+            {
+                reelStopState[columnIndex] = 2;
+                PlayStopAnimationsForColumn(columnIndex);
+            });
+        spinTweens[columnIndex] = settleTween;
     }
 
     #endregion
-
     #region Quick Spin
 
     internal void QuickStop(List<List<int>> resultMatrix, System.Action onComplete = null)

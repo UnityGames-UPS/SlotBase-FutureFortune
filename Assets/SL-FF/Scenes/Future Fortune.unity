@@ -26126,6 +26126,7 @@ MonoBehaviour:
   normalSpinDuration: 1
   turboSpinDuration: 0.25
   quickSpinCycleDuration: 0.5
+  spinResultTimeout: 15
   autoNudgeDelayNormal: 1.5
   autoNudgeDelayTurbo: 0.7
   bigWinMultiplierThreshold: 5
@@ -32274,7 +32275,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f521a04de7f494272a617b2719edd271, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SocketIOManager
-  testToken: cf2bc7fca8f444028cd1f783798b3ea5
+  testToken: 226612d79bc04f98b28a9d2715d86c26
   gameManager: {fileID: 1123307176}
   uiManager: {fileID: 1589278425}
   popupManager: {fileID: 1918109878}

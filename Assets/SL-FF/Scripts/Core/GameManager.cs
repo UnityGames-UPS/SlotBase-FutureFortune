@@ -16,6 +16,8 @@ public class GameManager : MonoBehaviour
     [SerializeField] private float normalSpinDuration = 3.5f;
     [SerializeField] private float turboSpinDuration = 2.0f;
     [SerializeField] private float quickSpinCycleDuration = 0.8f;
+    [Tooltip("Seconds to wait for the server's spin result after the reels' spin time. No result by then (server refused the spin or the connection dropped): the bet is refunded and the game goes back to idle.")]
+    [SerializeField] private float spinResultTimeout = 15f;
 
     // FF: autoplay nudge delay by speed (reference: ~1.5 s normal, ~0.7 s turbo)
     [Header("Autoplay Nudge Delay")]
@@ -399,8 +401,15 @@ public class GameManager : MonoBehaviour
             yield return new WaitForSeconds(0.5f);
         }
 
+        float waitedForResult = 0f;
         while (lastResult == null)
         {
+            waitedForResult += Time.unscaledDeltaTime;
+            if (waitedForResult >= spinResultTimeout)
+            {
+                HandleSpinResultTimeout();
+                yield break;
+            }
             yield return null;
         }
 
@@ -673,8 +682,30 @@ public class GameManager : MonoBehaviour
         };
     }
 
+    // No result from the server (it refused the spin, e.g. low balance on its side, or the connection dropped):
+    // refund the bet (free spins cost nothing), stop the reels on what they showed before and go back to idle.
+    private void HandleSpinResultTimeout()
+    {
+        Debug.LogWarning("[GameManager] No spin result from the server - spin cancelled, bet refunded.");
+        spinCoroutine = null;
+        if (!isInFreeSpins) playerData.balance += GetTotalPay();
+        if (isAutoPlaying) StopAutoPlay();
+        currentState = GameState.Idle;
+        if (slotView != null) slotView.QuickStop(slotView.currentDisplayMatrix);
+        uiManager.UpdateBalanceDisplay();
+        uiManager.EnableControlsAfterWinAnimation();
+        if (popupManager != null) popupManager.ShowServerError("No response from the server. Your bet has been returned. Please try again.", false);
+    }
+
     internal void OnSpinResultReceived(SpinResult result)
     {
+        // A result that arrives after the spin was cancelled (timeout) is ignored, so it can't be applied to the next spin.
+        // (Nudge results arrive while Stopping, so those still go through.)
+        if (currentState != GameState.Spinning && currentState != GameState.Stopping)
+        {
+            Debug.LogWarning("[GameManager] Spin result arrived when no spin was waiting - ignored.");
+            return;
+        }
         lastResult = result;
 
         // FF: Task 4 - Update free spin counter from freeSpinsRemaining
